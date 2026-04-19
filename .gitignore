@@ -1,0 +1,10 @@
+.claude/
+
+# Local config — contains personal paths and account names
+google-driveless.yaml
+
+# macOS
+.DS_Store
+
+# rclone bisync lock files (created at runtime)
+*.lock

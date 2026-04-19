@@ -1,0 +1,53 @@
+# rclone bisync profiles
+# Copy this file to sync-profiles.yaml and fill in your paths and remote names.
+# Run: ./rclone-bisync-script.sh [--profile <name>] [--watch] [--dry-run]
+
+defaults:
+  # Performance
+  transfers: 2
+  checkers: 4
+  multi_thread_streams: 2
+  bwlimit: "10M"
+  retries: 10
+  low_level_retries: 10
+  contimeout: "60s"
+  timeout: "300s"
+  tpslimit: "4"
+  tpslimit_burst: "8"
+  drive_pacer_min_sleep: "200ms"
+  drive_pacer_burst: 50
+
+  # Behavior
+  skip_gdocs: true
+  create_empty_src_dirs: true
+  track_renames: true
+  show_progress: true
+  verbose: true
+  resilient: true
+
+  # Conflict resolution
+  conflict_resolve: "newer"
+  conflict_loser: "delete"
+  conflict_suffix: "backup"
+
+  # Watch mode
+  debounce: 10       # seconds to wait after last local change before syncing
+  poll_interval: 60  # seconds between remote polls
+
+  # Filters applied to every profile (merged with any profile-level filters)
+  filters:
+    - "- .DS_Store"
+
+profiles:
+  - name: work
+    local: ~/Work                    # local folder to sync
+    remote: "work-google:Work"       # rclone remote name + Drive folder
+    # filters:                       # optional: additional exclusions for this profile only
+    #   - "- *.tmp"
+    #   - "- node_modules/**"
+
+  # Add more profiles for additional Google accounts:
+  # - name: personal
+  #   local: ~/Personal
+  #   remote: "personal-google:Personal"
+  #   bwlimit: "5M"          # override any default on a per-profile basis
