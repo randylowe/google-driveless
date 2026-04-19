@@ -6,5 +6,8 @@ google-driveless.yaml
 # macOS
 .DS_Store
 
+# Drive Changes API tokens (per-remote, created at runtime)
+.cache/
+
 # rclone bisync lock files (created at runtime)
 *.lock

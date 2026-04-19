@@ -564,7 +564,7 @@ check_remote() {
 # Path to the stored Changes API page token for the current profile.
 drive_changes_token_file() {
   local remote_name="${REMOTE_PATH%%:*}"
-  echo "$HOME/Library/Caches/rclone/bisync/${remote_name}-changes-token"
+  echo "${SCRIPT_DIR}/.cache/${remote_name}-changes-token"
 }
 
 # Get a valid Google Drive access token from rclone's stored config.
@@ -615,6 +615,7 @@ check_drive_changes() {
       "https://www.googleapis.com/drive/v3/changes/startPageToken") || return 1
     start_token=$(echo "$init_response" | yq -p json -r '.startPageToken')
     [[ -z "$start_token" || "$start_token" == "null" ]] && return 1
+    mkdir -p "$(dirname "$token_file")"
     echo "$start_token" > "$token_file"
     return 1
   fi
