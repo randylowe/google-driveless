@@ -498,6 +498,38 @@ run_rclone() {
   local output
   output=$(mktemp)
 
+  # Check for bisync baseline listing — if no .path1.lst file references our
+  # local and remote paths, this is a first run and we should --resync directly.
+  local bisync_dir="$HOME/Library/Caches/rclone/bisync"
+  local has_baseline=false
+  if [[ -d "$bisync_dir" ]]; then
+    local escaped_local escaped_remote
+    escaped_local=$(echo "$LOCAL_PATH" | sed 's/[^a-zA-Z0-9]//g')
+    escaped_remote=$(echo "$REMOTE_PATH" | sed 's/[^a-zA-Z0-9]//g')
+    local combined="${escaped_local}${escaped_remote}"
+    while IFS= read -r f; do
+      local stripped
+      stripped=$(basename "$f" | sed 's/[^a-zA-Z0-9]//g')
+      if [[ "$stripped" == *"$combined"* ]]; then
+        has_baseline=true
+        break
+      fi
+    done < <(ls "$bisync_dir"/*.path1.lst 2>/dev/null || true)
+  fi
+
+  if [[ "$has_baseline" = false ]]; then
+    echo "[$label] First run detected — initializing sync baseline with --resync..."
+    rclone "${BUILT_ARGS[@]}" --resync 2>&1 | tee "$output" | format_rclone_output || {
+      echo "[$label] Initial sync failed:"
+      grep -iE "(ERROR|error|critical|abort)" "$output" | sed "s/^/  /"
+      rm -f "$output"
+      return 1
+    }
+    echo "[$label] Baseline established. Future syncs will be incremental."
+    rm -f "$output"
+    return 0
+  fi
+
   if rclone "${BUILT_ARGS[@]}" 2>&1 | tee "$output" | format_rclone_output; then
     rm -f "$output"
     return 0
@@ -506,28 +538,32 @@ run_rclone() {
   local lock_path no_baseline=false
   lock_path=$(grep -o 'rclone deletefile "[^"]*"' "$output" | sed 's/rclone deletefile "//;s/"//')
   grep -qE "(without a prior bisync listing|cannot find prior.*listings)" "$output" && no_baseline=true || true
-  rm -f "$output"
 
   if [[ -n "$lock_path" ]]; then
     if pgrep -f "rclone bisync" > /dev/null 2>&1; then
       echo "[$label] Another bisync is already running. Skipping."
+      rm -f "$output"
       return 1
     else
       echo "[$label] Stale bisync lock found. Clearing and retrying..."
       rclone deletefile "$lock_path"
-      rclone "${BUILT_ARGS[@]}" || { echo "[$label] Sync finished with errors after retry."; return 1; }
+      rclone "${BUILT_ARGS[@]}" 2>&1 | format_rclone_output || { echo "[$label] Sync finished with errors after retry."; rm -f "$output"; return 1; }
+      rm -f "$output"
       return 0
     fi
   fi
 
   if [[ "$no_baseline" = true ]]; then
-    echo "[$label] First run detected — initializing sync baseline with --resync..."
-    rclone "${BUILT_ARGS[@]}" --resync 2>&1 | format_rclone_output || { echo "[$label] Initial sync failed."; return 1; }
+    echo "[$label] Baseline missing — running --resync..."
+    rclone "${BUILT_ARGS[@]}" --resync 2>&1 | tee "$output" | format_rclone_output || { echo "[$label] Initial sync failed."; rm -f "$output"; return 1; }
     echo "[$label] Baseline established. Future syncs will be incremental."
+    rm -f "$output"
     return 0
   fi
 
-  echo "[$label] Sync finished with errors (see output above)."
+  echo "[$label] Sync finished with errors:"
+  grep -iE "(ERROR|error|critical|abort)" "$output" | sed "s/^/  /"
+  rm -f "$output"
   return 1
 }
 
@@ -711,6 +747,9 @@ run_profile_watch() {
 
   echo "[$pname/watch] $(date '+%Y-%m-%d %H:%M:%S') — startup sync..."
   do_sync "$pname/watch" "startup" || true
+
+  echo "[$pname/watch] Initialising Drive changes token..."
+  check_drive_changes "$pname/watch" || true
 
   local POLL_PID=""
   _cleanup() { [[ -n "$POLL_PID" ]] && kill "$POLL_PID" 2>/dev/null; rm -f "$SYNC_LOCK" "$FILTERS_FILE"; }
