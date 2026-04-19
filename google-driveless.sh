@@ -370,6 +370,7 @@ format_rclone_output() {
       *"detected overridden config"*)                           continue ;;
       *"Starting bandwidth"*)                                   continue ;;
       *"Bisyncing with Comparison"*)                            continue ;;
+      *"Ignoring --track-renames"*)                              continue ;;
     esac
 
     # -- Capture summary stats --
@@ -510,7 +511,7 @@ run_rclone() {
     while IFS= read -r f; do
       local stripped
       stripped=$(basename "$f" | sed 's/[^a-zA-Z0-9]//g')
-      if [[ "$stripped" == *"$combined"* ]]; then
+      if [[ "$stripped" == *"$combined"* ]] && [[ -s "$f" ]]; then
         has_baseline=true
         break
       fi
@@ -554,7 +555,18 @@ run_rclone() {
   fi
 
   if [[ "$no_baseline" = true ]]; then
-    echo "[$label] Baseline missing — running --resync..."
+    echo "[$label] Corrupt or missing baseline — cleaning up and running --resync..."
+    local escaped_local escaped_remote combined
+    escaped_local=$(echo "$LOCAL_PATH" | sed 's/[^a-zA-Z0-9]//g')
+    escaped_remote=$(echo "$REMOTE_PATH" | sed 's/[^a-zA-Z0-9]//g')
+    combined="${escaped_local}${escaped_remote}"
+    while IFS= read -r f; do
+      local stripped
+      stripped=$(basename "$f" | sed 's/[^a-zA-Z0-9]//g')
+      if [[ "$stripped" == *"$combined"* ]]; then
+        rm -f "$f"
+      fi
+    done < <(ls "$bisync_dir"/*"${REMOTE_PATH%%:*}"*.lst 2>/dev/null || true)
     rclone "${BUILT_ARGS[@]}" --resync 2>&1 | tee "$output" | format_rclone_output || { echo "[$label] Initial sync failed."; rm -f "$output"; return 1; }
     echo "[$label] Baseline established. Future syncs will be incremental."
     rm -f "$output"
