@@ -75,6 +75,19 @@ ensure_dep rclone
 ensure_dep yq
 
 # ---------------------------------------------------------------------------
+# Terminal colors (tput-based, degrades gracefully if not a tty)
+# ---------------------------------------------------------------------------
+if tty -s >/dev/null 2>&1; then
+  C_GREEN=$(tput setaf 2)   C_RED=$(tput setaf 1)
+  C_YELLOW=$(tput setaf 3)  C_BLUE=$(tput setaf 4)
+  C_CYAN=$(tput setaf 6)    C_BOLD=$(tput bold)
+  C_DIM=$(tput dim)         C_RESET=$(tput sgr0)
+else
+  C_GREEN='' C_RED='' C_YELLOW='' C_BLUE='' C_CYAN=''
+  C_BOLD=''  C_DIM=''  C_RESET=''
+fi
+
+# ---------------------------------------------------------------------------
 # Argument parsing
 # ---------------------------------------------------------------------------
 CONFIG_FILE="${SCRIPT_DIR}/google-driveless.yaml"
@@ -175,7 +188,6 @@ load_profile() {
 
   DRIVE_SKIP_GDOCS=$(_cfg skip_gdocs "$pname")
   CREATE_EMPTY_SRC_DIRS=$(_cfg create_empty_src_dirs "$pname")
-  TRACK_RENAMES=$(_cfg track_renames "$pname")
   SHOW_PROGRESS=$(_cfg show_progress "$pname")
   VERBOSE=$(_cfg verbose "$pname")
   RESILIENT=$(_cfg resilient "$pname")
@@ -270,17 +282,207 @@ build_args() {
     --tpslimit-burst        "$TPSLIMIT_BURST"
     --drive-pacer-min-sleep "$DRIVE_PACER_MIN_SLEEP"
     --drive-pacer-burst     "$DRIVE_PACER_BURST"
+    --track-renames
   )
 
   [[ -n "$FILTERS_FILE" ]]              && BUILT_ARGS+=(--filter-from "$FILTERS_FILE")
   [[ "$DRIVE_SKIP_GDOCS" = true ]]      && BUILT_ARGS+=(--drive-skip-gdocs)
   [[ "$CREATE_EMPTY_SRC_DIRS" = true ]] && BUILT_ARGS+=(--create-empty-src-dirs)
-  [[ "$TRACK_RENAMES" = true ]]         && BUILT_ARGS+=(--track-renames)
   [[ "$SHOW_PROGRESS" = true ]]         && BUILT_ARGS+=(--progress)
   [[ "$VERBOSE" = true ]]               && BUILT_ARGS+=(-vv)
   [[ "$RESILIENT" = true ]]             && BUILT_ARGS+=(--resilient)
   [[ "$RESYNC" = true ]]                && BUILT_ARGS+=(--resync)
   return 0
+}
+
+# ---------------------------------------------------------------------------
+# rclone output formatter — filters verbose debug noise into a table
+# ---------------------------------------------------------------------------
+format_rclone_output() {
+  local sync_start="" header_printed=false last_transferred="" last_elapsed="" last_key=""
+
+  _fmt_table_row() {
+    local elapsed="$1" color="$2" action="$3" path="$4" detail="$5"
+    local key="${action}:${path}"
+    [[ "$key" = "$last_key" ]] && return 0
+    last_key="$key"
+    if [[ "$header_printed" = false ]]; then
+      printf " ${C_DIM}%-9s${C_RESET} ${C_BOLD}%-10s${C_RESET} %s${C_RESET}  %s\n" "ELAPSED" "ACTION" "PATH" "DETAIL"
+      printf " %s\n" "$(printf '─%.0s' {1..90})"
+      header_printed=true
+    fi
+    printf " ${C_DIM}+%-8s${C_RESET} ${color}%-10s${C_RESET} %s  %s\n" "$elapsed" "$action" "$path" "$detail"
+  }
+
+  while IFS= read -r line; do
+    [[ -z "$sync_start" ]] && sync_start=$(date +%s)
+    local now elapsed
+    now=$(date +%s)
+    elapsed=$(( now - sync_start ))
+
+    local ts="" msg=""
+    ts=$(echo "$line" | sed -n 's/^20[0-9][0-9]\/[0-9][0-9]\/[0-9][0-9] \([0-9:]*\) .*/\1/p')
+    msg="${line#* INFO  : }"
+    msg="${msg#* DEBUG : }"
+    msg="${msg#* ERROR : }"
+    msg="${msg#* NOTICE: }"
+
+    # -- Suppressed patterns (skip entirely) --
+    case "$line" in
+      *"modification time the same"*)                          continue ;;
+      *"both path1 and path2"*)                                 continue ;;
+      *"is Dir"*|*"is Object"*)                                continue ;;
+      *"fs1:"*|*"fs1:"*|*"&{"*)                               continue ;;
+      *"Lock file created"*|*"Lock file removed"*)             continue ;;
+      *"Creating backend"*)                                    continue ;;
+      *"fs cache:"*)                                           continue ;;
+      *"rclone: Version"*)                                     continue ;;
+      *"Starting bandwidth limiter"*)                           continue ;;
+      *"Starting transaction limiter"*)                         continue ;;
+      *"Building Path1 and Path2 listings"*)                    continue ;;
+      *"Updating listings"*)                                    continue ;;
+      *"Validating listings"*)                                  continue ;;
+      *"checking for diffs"*)                                   continue ;;
+      *"Applying changes"*)                                     continue ;;
+      *"Updating AliasMap"*)                                    continue ;;
+      *"loading listing for"*)                                  continue ;;
+      *"found a dir:"*|*"not a dir:"*)                         continue ;;
+      *"march completed"*|*"starting to march"*)               continue ;;
+      *"Waiting for checks"*|*"Waiting for transfers"*)        continue ;;
+      *"Waiting for deletions"*|*"Waiting for renames"*)       continue ;;
+      *"failed to marshal input"*)                              continue ;;
+      *"b.queueOpt.logger"*)                                    continue ;;
+      *"decision:"*)                                            continue ;;
+      *"results:"*|*"queue:"*)                                  continue ;;
+      *"winner:"*)                                              continue ;;
+      *"Making map for --track-renames"*)                       continue ;;
+      *"Finished making map"*)                                  continue ;;
+      *"Excluded"*)                                             continue ;;
+      *"alias:"*)                                               continue ;;
+      *"syncing empty dirs"*)                                   continue ;;
+      *"Got 0 results"*)                                        continue ;;
+      *"Setting --ignore-listing-checksum"*)                    continue ;;
+      *"Bisyncing with Comparison Settings"*)                   continue ;;
+      *"updated backup-dir"*)                                   continue ;;
+      *"Google drive root"*"root_folder_id"*)                continue ;;
+      *"go routines active"*)                                   continue ;;
+      *"Using config file"*)                                    continue ;;
+      *"detected overridden config"*)                           continue ;;
+      *"Starting bandwidth"*)                                   continue ;;
+      *"Bisyncing with Comparison"*)                            continue ;;
+    esac
+
+    # -- Capture summary stats --
+    case "$line" in
+      *"Transferred:"*)
+        last_transferred="$msg"
+        continue
+        ;;
+      *"Elapsed time:"*)
+        last_elapsed=$(echo "$line" | sed -n 's/.*Elapsed time:[[:space:]]*\([0-9.]*s\).*/\1/p')
+        continue
+        ;;
+    esac
+
+    # -- Table row actions --
+    case "$line" in
+      *"File is new"*)
+        local p="${line##*- }"
+        local detail=""
+        echo "$line" | grep -q "is Dir" && detail="dir" || detail="file"
+        echo "$line" | grep -q "path1 only" && detail="$detail, local→remote" || detail="$detail, remote→local"
+        _fmt_table_row "${elapsed}s" "$C_GREEN" "NEW" "$p" "$detail"
+        continue
+        ;;
+      *"File was deleted"*)
+        local p="${line##*- }"
+        local detail="dir"
+        echo "$line" | grep -q "path1 only" && detail="$detail, remote" || detail="$detail, local"
+        _fmt_table_row "${elapsed}s" "$C_RED" "DELETE" "$p" "$detail"
+        continue
+        ;;
+      *"File was modified"*)
+        local p="${line##*- }"
+        _fmt_table_row "${elapsed}s" "$C_YELLOW" "MODIFY" "$p" "file"
+        continue
+        ;;
+      *"Queue copy to Path2"*)
+        local p="${line##*- }"
+        _fmt_table_row "${elapsed}s" "$C_BLUE" "COPY →" "$p" ""
+        continue
+        ;;
+      *"Queue copy to Path1"*)
+        local p="${line##*- }"
+        _fmt_table_row "${elapsed}s" "$C_BLUE" "COPY ←" "$p" ""
+        continue
+        ;;
+      *"Queue delete"*)
+        local p="${line##*- }"
+        _fmt_table_row "${elapsed}s" "$C_RED" "QUEUED DEL" "$p" ""
+        continue
+        ;;
+      *"Making directory"*)
+        local p="${msg%%: Making directory*}"
+        _fmt_table_row "${elapsed}s" "$C_GREEN" "MKDIR" "$p" ""
+        continue
+        ;;
+      *"Removing directory"*)
+        local p="${msg%%: Removing directory*}"
+        _fmt_table_row "${elapsed}s" "$C_RED" "RMDIR" "$p" ""
+        continue
+        ;;
+      *"Copied (server-side)"*)
+        local p="${msg#Copied (server-side) }"
+        p="${p%% *}"
+        _fmt_table_row "${elapsed}s" "$C_CYAN" "COPIED" "$p" "server-side"
+        continue
+        ;;
+      *"Moved (server-side)"*)
+        local p="${msg#Moved (server-side) }"
+        p="${p%% *}"
+        _fmt_table_row "${elapsed}s" "$C_CYAN" "MOVED" "$p" "server-side"
+        continue
+        ;;
+    esac
+
+    # -- Status lines (print with color, no table formatting) --
+    case "$line" in
+      *"No changes found"*)
+        echo "  ${C_DIM}No changes found${C_RESET}"
+        continue
+        ;;
+      *"Bisync successful"*)
+        local summary="${C_GREEN}${C_BOLD}OK${C_RESET}"
+        [[ -n "$last_elapsed" ]] && summary="$summary  $last_elapsed"
+        summary="$summary  Bisync successful"
+        echo "  $summary"
+        continue
+        ;;
+      *"Bisync aborted"*)
+        echo "  ${C_RED}${C_BOLD}FAIL${C_RESET}  Bisync aborted"
+        continue
+        ;;
+      *"changes:"*"new"*"modified"*"deleted"*)
+        echo "  ${C_DIM}$msg${C_RESET}"
+        continue
+        ;;
+      *"No tranfer"*|*"There was nothing to transfer"*)
+        continue
+        ;;
+    esac
+
+    # -- Anything else that looks important (ERROR/WARNING) --
+    case "$line" in
+      *"ERROR"*)
+        echo "  ${C_RED}$msg${C_RESET}"
+        continue
+        ;;
+      *"NOTICE"*)
+        echo "  ${C_YELLOW}$msg${C_RESET}"
+        continue
+        ;;
+    esac
+  done
 }
 
 # ---------------------------------------------------------------------------
@@ -296,14 +498,14 @@ run_rclone() {
   local output
   output=$(mktemp)
 
-  if rclone "${BUILT_ARGS[@]}" 2>&1 | tee "$output"; then
+  if rclone "${BUILT_ARGS[@]}" 2>&1 | tee "$output" | format_rclone_output; then
     rm -f "$output"
     return 0
   fi
 
   local lock_path no_baseline=false
   lock_path=$(grep -o 'rclone deletefile "[^"]*"' "$output" | sed 's/rclone deletefile "//;s/"//')
-  grep -q "without a prior bisync listing" "$output" && no_baseline=true
+  grep -qE "(without a prior bisync listing|cannot find prior.*listings)" "$output" && no_baseline=true || true
   rm -f "$output"
 
   if [[ -n "$lock_path" ]]; then
@@ -319,8 +521,9 @@ run_rclone() {
   fi
 
   if [[ "$no_baseline" = true ]]; then
-    echo "[$label] No sync baseline found. Running initial sync to establish baseline..."
-    rclone "${BUILT_ARGS[@]}" --resync || { echo "[$label] Initial sync failed."; return 1; }
+    echo "[$label] First run detected — initializing sync baseline with --resync..."
+    rclone "${BUILT_ARGS[@]}" --resync 2>&1 | format_rclone_output || { echo "[$label] Initial sync failed."; return 1; }
+    echo "[$label] Baseline established. Future syncs will be incremental."
     return 0
   fi
 
@@ -331,10 +534,15 @@ run_rclone() {
 do_sync() {
   local label="$1" reason="${2:-manual}"
   if [[ -f "$SYNC_LOCK" ]]; then
-    echo "[$label] Sync already in progress, skipping ($reason)."
-    return
+    local lock_pid=""
+    lock_pid=$(cat "$SYNC_LOCK" 2>/dev/null || true)
+    if [[ -n "$lock_pid" ]] && kill -0 "$lock_pid" 2>/dev/null; then
+      return
+    fi
+    echo "[$label] Stale lock found (PID $lock_pid gone). Clearing."
+    rm -f "$SYNC_LOCK"
   fi
-  touch "$SYNC_LOCK"
+  echo $$ > "$SYNC_LOCK"
   echo "[$label] $(date '+%Y-%m-%d %H:%M:%S') — syncing ($reason)..."
   build_args
   run_rclone "$label" || true
@@ -347,6 +555,104 @@ check_remote() {
   [[ -n "$FILTERS_FILE" ]]         && check_args+=(--filter-from "$FILTERS_FILE")
   [[ "$DRIVE_SKIP_GDOCS" = true ]] && check_args+=(--drive-skip-gdocs)
   rclone "${check_args[@]}" 2>/dev/null
+}
+
+# ---------------------------------------------------------------------------
+# Drive Changes API — efficient remote change detection
+# ---------------------------------------------------------------------------
+
+# Path to the stored Changes API page token for the current profile.
+drive_changes_token_file() {
+  local remote_name="${REMOTE_PATH%%:*}"
+  echo "$HOME/Library/Caches/rclone/bisync/${remote_name}-changes-token"
+}
+
+# Get a valid Google Drive access token from rclone's stored config.
+# Runs rclone about first to trigger a token refresh if the token is expired.
+get_drive_access_token() {
+  local remote_name="${REMOTE_PATH%%:*}"
+
+  # Touch the remote so rclone refreshes and persists the token if expired
+  rclone about "${remote_name}:" --json > /dev/null 2>&1 || true
+
+  local config_file
+  config_file=$(rclone config file 2>/dev/null | grep -E '^/')
+  [[ -z "$config_file" || ! -f "$config_file" ]] && return 1
+
+  local token_json
+  token_json=$(awk -v section="[${remote_name}]" '
+    $0 == section { found=1; next }
+    found && /^\[/ { exit }
+    found && /^token = / { print substr($0, 9); exit }
+  ' "$config_file")
+  [[ -z "$token_json" ]] && return 1
+
+  echo "$token_json" | yq -p json -r '.access_token'
+}
+
+# Check Google Drive for changes since the last poll using the Changes API.
+# On first run, initialises the page token and returns 1 (no changes to process yet).
+# Returns 0 if remote changes are detected, 1 if the remote is in sync.
+# Falls back to rclone check if the access token cannot be obtained.
+check_drive_changes() {
+  local label="$1"
+  local token_file
+  token_file=$(drive_changes_token_file)
+
+  local access_token
+  access_token=$(get_drive_access_token 2>/dev/null) || {
+    echo "[$label] Warning: could not get Drive access token. Falling back to rclone check."
+    ! check_remote
+    return $?
+  }
+
+  # On first run, initialise the page token and skip this poll cycle
+  if [[ ! -f "$token_file" ]]; then
+    echo "[$label] Initialising Drive changes token..."
+    local init_response start_token
+    init_response=$(curl -sf \
+      -H "Authorization: Bearer $access_token" \
+      "https://www.googleapis.com/drive/v3/changes/startPageToken") || return 1
+    start_token=$(echo "$init_response" | yq -p json -r '.startPageToken')
+    [[ -z "$start_token" || "$start_token" == "null" ]] && return 1
+    echo "$start_token" > "$token_file"
+    return 1
+  fi
+
+  local page_token has_changes=false
+  page_token=$(cat "$token_file")
+
+  # Drain all change pages so the stored token is always up to date
+  while true; do
+    local response
+    response=$(curl -sf \
+      -H "Authorization: Bearer $access_token" \
+      "https://www.googleapis.com/drive/v3/changes?pageToken=${page_token}&fields=nextPageToken,newStartPageToken,changes") || {
+      echo "[$label] Warning: Drive Changes API call failed."
+      break
+    }
+
+    local change_count
+    change_count=$(echo "$response" | yq -p json '(.changes // []) | length' 2>/dev/null || echo "0")
+    if [[ "$change_count" =~ ^[0-9]+$ ]] && [[ "$change_count" -gt 0 ]]; then
+      has_changes=true
+    fi
+
+    local next_token new_start_token
+    next_token=$(echo "$response"    | yq -p json -r '.nextPageToken    // ""')
+    new_start_token=$(echo "$response" | yq -p json -r '.newStartPageToken // ""')
+
+    if [[ -n "$new_start_token" && "$new_start_token" != "null" ]]; then
+      echo "$new_start_token" > "$token_file"
+      break
+    elif [[ -n "$next_token" && "$next_token" != "null" ]]; then
+      page_token="$next_token"
+    else
+      break
+    fi
+  done
+
+  [[ "$has_changes" = true ]]
 }
 
 # ---------------------------------------------------------------------------
@@ -371,7 +677,7 @@ run_profile_once() {
   trap 'rm -f "$preview_log" "$FILTERS_FILE"' RETURN
 
   echo "[$pname] Previewing changes..."
-  rclone "${preview_args[@]}" 2>&1 | tee "$preview_log"
+  rclone "${preview_args[@]}" 2>&1 | tee "$preview_log" | format_rclone_output
 
   if ! grep -qiE "(new|changed|deleted|renamed|conflict)" "$preview_log"; then
     echo "[$pname] No changes detected."
@@ -402,6 +708,9 @@ run_profile_watch() {
 
   ensure_dep fswatch
 
+  echo "[$pname/watch] $(date '+%Y-%m-%d %H:%M:%S') — startup sync..."
+  do_sync "$pname/watch" "startup" || true
+
   local POLL_PID=""
   _cleanup() { [[ -n "$POLL_PID" ]] && kill "$POLL_PID" 2>/dev/null; rm -f "$SYNC_LOCK" "$FILTERS_FILE"; }
   trap _cleanup EXIT
@@ -411,8 +720,7 @@ run_profile_watch() {
     while true; do
       sleep "$REMOTE_POLL_INTERVAL"
       echo "[$pname/watch] Polling remote..."
-      if ! check_remote; then
-        echo "[$pname/watch] Remote changes detected."
+      if check_drive_changes "$pname/watch"; then
         do_sync "$pname/watch" "remote change"
       else
         echo "[$pname/watch] Remote is in sync."

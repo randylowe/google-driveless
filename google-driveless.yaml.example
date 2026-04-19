@@ -20,7 +20,6 @@ defaults:
   # Behavior
   skip_gdocs: true
   create_empty_src_dirs: true
-  track_renames: true
   show_progress: true
   verbose: true
   resilient: true

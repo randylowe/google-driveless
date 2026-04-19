@@ -127,7 +127,6 @@ defaults:
 
   # Behavior
   skip_gdocs: true          # skip Google Docs/Sheets/Slides (can't be downloaded as-is)
-  track_renames: true       # detect renames instead of delete+upload
   resilient: true           # continue on non-fatal errors
   show_progress: true
   verbose: true
